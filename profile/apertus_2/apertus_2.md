@@ -29,12 +29,13 @@ and [trust ranks](#trust-ranks).
 
 ## Change Log
 
-| Date       | Change introduced                                                                                                                                                               |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-10-31 | Keep think messages from earlier turns in context and define the profile's memory policy.                                                                                       |
-| 2026-10-06 | Keep `tools` in every system prompt, require non-empty tool names, start sequences with BOS, write example payloads without padding spaces, and update the tokeniser reference. |
-| 2026-09-28 | Simplify profile context, separate document provenance and citation IDs, and resolve system-prompt formatting, thinking settings, and tool-schema requirements.                 |
-| 2026-09-25 | First draft version based on discussions by Raphael and Imanol.                                                                                                                 |
+| Date       | Change introduced                                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-21 | Deliver inputs only before the first burst and after `<\|wait\|>` (deferring mid-burst insertion), and order them by category (`host`, `result`, `document`, and `user`; FIFO within each). |
+| 2026-10-31 | Keep think messages from earlier turns in context and define the profile's memory policy.                                                                                                   |
+| 2026-10-06 | Keep `tools` in every system prompt, require non-empty tool names, start sequences with BOS, write example payloads without padding spaces, and update the tokeniser reference.             |
+| 2026-09-28 | Simplify profile context, separate document provenance and citation IDs, and resolve system-prompt formatting, thinking settings, and tool-schema requirements.                             |
+| 2026-09-25 | First draft version based on discussions by Raphael and Imanol.                                                                                                                             |
 
 ## Table of Contents
 
@@ -259,8 +260,8 @@ error and closes exactly one pending `call`, matching its `name` and
 crashes, and malformed output use this unranked channel. Routing rejections,
 invocation failures on the harness side, and harness timeouts instead use
 `host`, as defined in [Call outcomes](#call-outcomes).
-Results can arrive between output messages or resume a waiting model while
-other calls remain open.
+Results that finish during a burst are queued until `<|wait|>`, and any
+ready result can resume a waiting model while other calls remain open.
 
 ```text
 <|out|>call{"name":"get_weather","counter":4}<|hdr|>{"city":"Lisbon"}<|/out|>
@@ -289,8 +290,9 @@ other calls remain open.
 
 A user message carries the user's own contribution to the conversation.
 Its instructions have rank 3, below system and harness instructions and
-above unranked data. Queued user messages follow the same
-[arrival-order rule](#queued-inputs-and-delivery-order) as other inputs.
+above unranked data. When queued with other inputs, user messages follow
+the [delivery order](#queued-inputs-and-delivery-order) after `<|wait|>`,
+appearing last so the user has the last word before the next burst.
 
 ```text
 <|in|>user<|hdr|>What should I wear in Lisbon today?<|/in|>
@@ -484,22 +486,23 @@ answer that is already in context. Deployments that do not grade may ignore it.
 
 ### call
 
-A call message, a tool call, asks the tool runtime to execute one tool. Exactly one
-response closes it: a matching `result`, or a `host` notice when the harness
-could not complete the invocation. [Call outcomes](#call-outcomes) defines
-that boundary, the error categories, and recovery. Several calls may run in
-parallel, since execution can start at each message close while the model
-keeps writing. User input can arrive between calls, and pending calls
-survive burst endings until a response closes them.
+A call message, a tool call, asks the tool runtime to execute one tool.
+Exactly one response closes it: a matching `result`, or a `host` notice
+when the harness could not complete the invocation.
+[Call outcomes](#call-outcomes) defines that boundary, the error categories,
+and recovery. Several calls may run in parallel, since execution can start
+when each `<|/out|>` closes while the model keeps writing. Queued inputs
+enter only after `<|wait|>`, and pending calls survive burst endings until
+a response closes them.
 
 ```text
 <|out|>think<|hdr|>Need tomorrow's weather and calendar; fetch both.<|/out|>
 <|out|>call{"name":"get_weather","counter":4}<|hdr|>{"city":"Lisbon","day":"tomorrow"}<|/out|>
-<|in|>user<|hdr|>I'd rather not be outside after 6pm.<|/in|>
 <|out|>call{"name":"get_calendar","counter":5}<|hdr|>{"day":"tomorrow"}<|/out|>
 <|wait|>
 <|in|>result{"name":"get_weather","counter":4}<|hdr|>{"tempC":24,"cond":"sunny"}<|/in|>
 <|in|>result{"name":"get_calendar","counter":5}<|hdr|>[{"time":"15:00","title":"Dentist"}]<|/in|>
+<|in|>user<|hdr|>I'd rather not be outside after 6pm.<|/in|>
 <|out|>reply<|hdr|>Tomorrow is sunny and 24°C. A morning walk fits before your 15:00 dentist appointment and gets you home before 18:00.<|/out|>
 <|wait|>
 ```
@@ -524,10 +527,11 @@ survive burst endings until a response closes them.
   in `result`; routing rejections, harness invocation failures, and timeouts
   arrive as `host` notices. See [Call outcomes](#call-outcomes) for the details, error types,
   and recovery.
-- **Delivery:** ready results join the input queue and follow
-  [arrival-order delivery](#queued-inputs-and-delivery-order) at the next message
-  boundary. While waiting, any new input can resume the model; other calls
-  remain open. Result order follows arrival, not call issuance.
+- **Delivery:** ready results join the input queue and are delivered after
+  `<|wait|>` according to [delivery order](#queued-inputs-and-delivery-order).
+  While waiting, any new input can resume the model; other calls remain
+  open. Within the `result` category, delivery follows arrival order rather
+  than call issuance.
 
 #### Call outcomes
 
@@ -607,25 +611,29 @@ A failed check produces a `host` notice carrying one of two labels in its
 payload text; neither is a message type. A known type that the deployment
 does not consume, such as `claim` outside grading, is ignored without error.
 
-| Harness error label  | Trigger                                                                              | Handling                                                                 |
-| -------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `UnknownMessageType` | A structurally valid header names an unsupported output type.                        | Do not dispatch; report the unsupported type and supported alternatives. |
-| `MalformedMessage`   | Invalid envelope, header syntax, type-specific header fields, or incomplete message. | Discard from the malformed message onward; report the violated rule.     |
+| Harness error label  | Trigger                                                                              | Handling                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `UnknownMessageType` | A structurally valid header names an unsupported output type.                        | Do not dispatch; queue a notice for delivery after `<\|wait\|>`.                     |
+| `MalformedMessage`   | Invalid envelope, header syntax, type-specific header fields, or incomplete message. | Discard the partial burst back to the previous burst boundary; report the violation. |
 
 An unknown type in a well-framed message does not interrupt the burst: the
-harness appends the notice at the next message boundary. A malformed message
-does: the harness discards it and everything generated after it, returns to
-the last clean message boundary, appends the notice, and resumes the model.
-It never inserts input inside a malformed message or dispatches a partial
-call. The notice states the defect and the expected structure, and includes
-the call counter only when it can be read reliably. The model then corrects
-its output. The figure summarises both paths:
+harness queues the `host` notice and delivers it after `<|wait|>` according
+to [delivery order](#queued-inputs-and-delivery-order). A malformed message
+does interrupt the burst: the harness discards the partial burst back to
+the previous burst boundary (the preceding `<|wait|>` or input message),
+appends the `host` notice, and resumes the model. Discarding back to the
+burst boundary preserves the token-level invariant that an input message
+never directly follows an output message without `<|wait|>`, and ensures the
+harness never inserts input inside a malformed message or dispatches a
+partial call. The notice states the defect and the expected structure, and
+includes the call counter only when it can be read reliably. The model then
+corrects its output. The figure summarises both paths:
 
-![Output validation: accept valid messages; report unknown types at the next boundary; discard malformed messages and recover at a clean boundary.](images/output-validation.svg)
+![Output validation: accept valid messages; queue notices for unknown types until wait; discard the partial burst back to the previous burst boundary for malformed messages.](images/output-validation.svg)
 
 ```text
 <|in|>host<|hdr|>UnknownMessageType: output type "quack" is unsupported. Use think, reply, claim, or call.<|/in|>
-<|in|>host<|hdr|>MalformedMessage: reply must have a type-only header. The invalid message was discarded; reissue it as <|out|>reply<|hdr|> followed by its payload and closing token.<|/in|>
+<|in|>host<|hdr|>MalformedMessage: reply must have a type-only header. The partial burst was discarded; reissue the reply as <|out|>reply<|hdr|> followed by its payload and closing token.<|/in|>
 ```
 
 <p style="border: 1px solid #B8860B; border-left: 4px solid #B8860B; background-color: #FFF4CC; color: #2E2F31; padding: 10px 14px; border-radius: 6px;"><strong>⚠ WARNING:</strong> The harness encodes token-like strings quoted inside error text as ordinary text, never as control-token IDs.</p>
@@ -655,50 +663,67 @@ the harness, not claims in the payload or [delivery order](#queued-inputs-and-de
 
 ## Bursts and Delivery Order
 
-Apertus 2 uses [arrival-order delivery](#queued-inputs-and-delivery-order)
-for queued inputs. **Inputs can be delivered after every complete message
-without ending the burst, giving the same format flexibility across workloads
-and delivery patterns.** The format defines the full
-[generation mechanics](../../spec.md#3-generation); Apertus 2 training covers
-both standard turn-based interaction and interleaved agentic workflows:
+**Inputs enter the sequence only before the first burst and after `<|wait|>`,
+never between output messages within a burst.** Mid-burst input insertion at
+`<|/out|>` boundaries is deferred to a later revision: keeping `v1` aligned
+with widely supported post-`<|wait|>` delivery keeps the format simple and
+avoids training the model for a case that current serving defaults,
+libraries, and harnesses do not support (see the
+[Q&A](qa.md#why-do-inputs-enter-only-after-wait)). The format defines the
+full [generation mechanics](../../spec.md#3-generation); Apertus 2 training
+covers both turn-based interaction and multi-burst agentic workflows:
 
-- **User steering:** users can update an ongoing task without waiting for
-  the next `reply`.
-- **Concurrent tools:** a tool call can start when its message closes,
-  while the model continues reasoning or issuing other calls.
-- **Interleaved results:** tool results can enter between model messages,
-  allowing the model to act on them while other processes continue.
+- **User steering:** users can update an ongoing task after `<|wait|>` while
+  calls are still open, without waiting for the next `reply`.
+- **Concurrent tools:** a tool call can start as soon as its `<|/out|>` closes
+  while the model continues reasoning or issuing other calls in the same
+  burst; ready results queue until `<|wait|>`.
+- **Incremental results:** ready tool results enter after `<|wait|>` without
+  waiting for slower calls, allowing the model to act on them while other
+  calls remain open across bursts.
 - **Agentic coordination:** the model can adapt to changing instructions
-  while tracking concurrent tools and ongoing processes.
+  across bursts while tracking concurrent tools and ongoing processes.
 
 <blockquote style="border-left: 4px solid #FF0000; background-color: #BFD8E1; color: #2E2F31; padding: 12px 16px;">
 <p><strong>🎓 Training Impact</strong></p>
-<p>Train the model to handle queued messages delivered in different orders, and interleaved messages in general, across the tasks it is trained for. Not every domain needs this flexibility; where it applies, vary queue sizes, batches, and insertion points, and evaluate that the model acts on inputs in arrival order.</p>
+<p>Train the model on multi-message bursts and batches of queued inputs delivered after <code>&lt;|wait|&gt;</code> in the profile's category order, including open calls that span bursts and user updates arriving while calls remain pending. Vary batch sizes, combinations of input types, and pending-call states across tasks, and evaluate that the model acts on queued results and user updates without losing track of open calls.</p>
 </blockquote>
 
 ### Queued Inputs and Delivery Order
 
-After the standing system prompt, there is **no fixed order by message type**.
-Queued inputs use **first-in, first-out (FIFO)** delivery, which neither
-depends on nor changes [trust rank](#trust-ranks).
+After the standing system prompt, inputs that are ready together before the
+first burst or after `<|wait|>` are delivered in four categories, matching the
+[reference profile's delivery order](../../spec.md#delivery-order):
 
-- The harness queues messages as they become available, which depends on
-  the use case and environment.
-- After each message close (`<|/out|>` or `<|/in|>`), the harness inserts
-  the queued inputs in that order, never inside a message. If the queue is
-  empty, generation continues without waiting.
-- `<|wait|>` ends the burst. Pending inputs resume the model immediately;
-  otherwise the harness waits for new input. A pending tool call alone does
-  not resume it.
+1. `host`
+2. `result`
+3. `document` (and any unspecified input type; see [Trust Ranks](#trust-ranks))
+4. `user`
 
-<p style="border: 1px solid #7BBBD5; border-left: 4px solid #7BBBD5; background-color: #BFD8E1; color: #2E2F31; padding: 10px 14px; border-radius: 6px;"><strong>ℹ NOTE:</strong> How long messages remain queued and when they enter the context depend on harness scheduling and available message boundaries, subject to the FIFO rules above.</p>
+Within each category, inputs appear in **first-in, first-out (FIFO)** arrival
+order. In particular, queued `result` messages come before queued `user`
+messages, with FIFO order within `result` and FIFO order within `user`.
+Within-category FIFO ordering is a harness runtime requirement and a training
+assumption; it is not covered by the formatting library, because message
+sequences carry no arrival timestamps and parallel tool calls may finish out
+of call-counter order. Delivery order neither depends on nor changes
+[trust rank](#trust-ranks).
 
-The figure illustrates message ordering and interleaving through two examples:
-a standard RAG conversation and an agentic
-workflow with queued inputs. It shows sequence, not elapsed time, and omits
-the system prompt; thinking is optional.
+- The harness queues inputs as they become available while a burst is running;
+  it never inserts inputs between output messages or inside a message.
+- `<|wait|>` ends the burst. If inputs are queued, the harness appends them in
+  the category order above (FIFO within each category) and resumes the model
+  immediately; otherwise the harness waits for new input. A pending tool call
+  alone does not resume it.
 
-![Two horizontal conversation timelines with colours and labels for message types. Turn-based RAG shows a document and two user/reply exchanges. Above the agentic timeline, a queue holds a user update followed by a result; both enter when think closes, within the same burst. Wait marks each burst ending.](images/bursts-and-delivery.svg)
+<p style="border: 1px solid #7BBBD5; border-left: 4px solid #7BBBD5; background-color: #BFD8E1; color: #2E2F31; padding: 10px 14px; border-radius: 6px;"><strong>ℹ NOTE:</strong> Category order governs inputs delivered together in the same batch. If a <code style="color: inherit; background-color: transparent;">user</code> message arrives after <code style="color: inherit; background-color: transparent;">&lt;|wait|&gt;</code> while a <code style="color: inherit; background-color: transparent;">call</code> is still running and no <code style="color: inherit; background-color: transparent;">result</code> is ready yet, the <code style="color: inherit; background-color: transparent;">user</code> message starts a new burst immediately, and the <code style="color: inherit; background-color: transparent;">result</code> arrives at a later <code style="color: inherit; background-color: transparent;">&lt;|wait|&gt;</code>.</p>
+
+The figure illustrates burst boundaries and delivery order through two
+examples: a turn-based RAG conversation and an agentic workflow with queued
+inputs. It shows sequence, not elapsed time, and omits the system prompt;
+thinking is optional.
+
+![Two horizontal conversation timelines with colours and labels for message types. Turn-based RAG shows a document and two user/reply bursts. Agentic conversation shows Burst 1 with user, call, think, and wait; a queue above holds a user update followed by a result. After wait, the harness delivers result before user to start Burst 2, which continues with think, reply, and wait.](images/bursts-and-delivery.svg)
 
 ## Context and Memory Policy
 
