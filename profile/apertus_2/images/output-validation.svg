@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="870" viewBox="0 0 1000 870" role="img" aria-labelledby="title description">
   <title id="title">Model output validation</title>
-  <desc id="description">The harness accepts valid messages, rejects unsupported types, and discards malformed messages and their suffix. A separate response row shows no validation notice for valid messages and host notices carrying UnknownMessageType or MalformedMessage for errors. Unknown types receive a notice at the next boundary; malformed output recovers at the last clean boundary. The model corrects its output, using a fresh counter for a new call attempt.</desc>
+  <desc id="description">The harness accepts valid messages, rejects unsupported types, and discards the partial burst on malformed messages. A separate response row shows no validation notice for valid messages and host notices carrying UnknownMessageType or MalformedMessage for errors. Unknown types queue a notice for delivery after wait; malformed output discards back to the previous burst boundary and appends the notice. The model corrects its output, using a fresh counter for a new call attempt.</desc>
   <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 1 1 L 9 5 L 1 9 Z" fill="#2E2F31"/></marker></defs>
   <rect width="1000" height="870" fill="#FFFFFF"/>
   <g font-family="Arial, Helvetica, sans-serif" fill="#2E2F31">
@@ -61,9 +61,9 @@
       <tspan x="696" dy="25">or an incomplete message.</tspan>
     </text>
     <text x="696" y="385" font-size="17" font-weight="400">
-      <tspan x="696" dy="0">Discard message and suffix.</tspan>
-      <tspan x="696" dy="25">Return to the last clean</tspan>
-      <tspan x="696" dy="25">message boundary.</tspan>
+      <tspan x="696" dy="0">Discard the partial burst.</tspan>
+      <tspan x="696" dy="25">Return to the previous</tspan>
+      <tspan x="696" dy="25">burst boundary.</tspan>
     </text>
     <path d="M 180 454 V 492" fill="none" stroke="#2E2F31" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
     <path d="M 500 454 V 492" fill="none" stroke="#2E2F31" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>
@@ -90,8 +90,8 @@
       <tspan x="376" dy="0">UnknownMessageType</tspan>
     </text>
     <text x="376" y="638" font-size="16" font-weight="400">
-      <tspan x="376" dy="0">Explain unsupported type</tspan>
-      <tspan x="376" dy="25">at the next message boundary.</tspan>
+      <tspan x="376" dy="0">Explain unsupported type;</tspan>
+      <tspan x="376" dy="25">deliver after &lt;|wait|&gt;.</tspan>
     </text>
     <text x="696" y="579" font-size="24" font-weight="700" font-family="ui-monospace, SFMono-Regular, Consolas, monospace">
       <tspan x="696" dy="0">host</tspan>
@@ -101,7 +101,7 @@
     </text>
     <text x="696" y="638" font-size="16" font-weight="400">
       <tspan x="696" dy="0">Explain defect and correction</tspan>
-      <tspan x="696" dy="25">at the recovered boundary.</tspan>
+      <tspan x="696" dy="25">at the burst boundary.</tspan>
     </text>
     </g>
     <path d="M 180 672 V 734" fill="none" stroke="#2E2F31" stroke-width="1.8" stroke-linejoin="round" marker-end="url(#arrow)"/>

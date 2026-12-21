@@ -48,13 +48,14 @@ tool format, a reasoning block) changes the template's shape.
 The Apertus Interaction Format answers each of these. Every message, in
 either direction, is an envelope of reserved control tokens (section 1)
 enclosing a header and a payload, so who said what is carried by structure
-that no content can produce. Generation proceeds in bursts (section 3),
-and input may be appended at any message boundary, including between two
-of the model's own output messages, so tools, users, and the harness
-interleave freely. The envelope is fixed and the header is
-profile-defined, so a model's profile adds message types and capabilities
-without touching the format. One layout also serves the whole lifecycle,
-the same envelopes from pretraining to serving.
+that no content can produce. Generation proceeds in bursts (section 3):
+the model emits any sequence of output messages before yielding with
+`<|wait|>`, and inputs enter after `<|wait|>` while open calls remain
+pending, so tools, users, and the harness interleave across bursts. The
+envelope is fixed and the header is profile-defined, so a model's profile
+adds message types and capabilities without touching the format. One
+layout also serves the whole lifecycle, the same envelopes from
+pretraining to serving.
 
 The design rests on one principle: content from one source is never
 mistaken for content from another. Two rules enforce it. First, every
@@ -145,8 +146,8 @@ Terms used throughout this document:
 - **Generation burst**: one stretch of decoding, from the harness handing
   control to the model until the model emits `<|wait|>`, the control token
   with which it hands control back (or until it stops abnormally,
-  section 3). Message closes and mid-burst input do not end a burst; only
-  `<|wait|>` does.
+  section 3). A burst may contain any number of output messages; message
+  closes do not end it, only `<|wait|>` does.
 - **Padding**: filler tokens used when sequences of different lengths are
   batched into one fixed-size tensor (mainly in training). `<|pad|>` fills
   the unused positions, is masked out of attention and loss, and never
@@ -274,23 +275,26 @@ tool call, think, tool call, reply.
 
 ### Message boundaries
 
-After every message close, `<|/out|>` or `<|/in|>`, control returns briefly
-to the harness. If input is pending (a queued user message, a tool result,
-a `harness` message), the harness appends it before the model continues,
-several messages in the order the profile fixes (delivery order,
-section 11); otherwise the model continues uninterrupted. These returns
-do not end the burst. Since input can appear at any boundary, within a
-burst as well as between bursts, the model treats every boundary as a
-point where its plan may need to change.
+In interactive conversations, input messages enter the sequence only
+before the first burst and after `<|wait|>`, never between output
+messages within a burst. (Packed pretraining sequences separate document
+messages directly without `<|wait|>`; see sections 5 and 14.) While the
+model is decoding a burst, the harness may still inspect each completed
+output at `<|/out|>` and start executing a call immediately, queueing any
+incoming results, user messages, or `harness` notices until `<|wait|>`.
+Mid-burst input insertion at `<|/out|>` boundaries is deferred to a later
+revision.
 
 ### Waiting
 
 `<|wait|>` means the model has nothing more to emit right now; the engine
-halts decoding there (rule 4, section 1). The next input the harness
-delivers resumes the model: a tool result, a `user` message, a `harness`
-message. An open call (below) does not change this: the model
-waits the same way whether or not an answer is still owed, and a reply
-ending in a question closes like one ending in a statement.
+halts decoding there (rule 4, section 1). Any pending inputs (a tool
+result, a `user` message, a `harness` message) are then appended in the
+order the profile fixes (delivery order, section 11) and resume the
+model; if none are pending, the harness waits until new input arrives. An
+open call (below) does not change this: the model waits the same way
+whether or not an answer is still owed, and a reply ending in a question
+closes like one ending in a statement.
 
 ### Calls
 
@@ -320,11 +324,16 @@ not a property of the message.
 Decoding can also stop for other reasons, a token limit reached
 mid-payload or an engine failure, and output can violate message framing
 (a missing `<|hdr|>`, a control token in an illegal position) whether or
-not decoding stopped. Both cases are handled alike: the harness discards
-everything after the last cleanly closed message, since output after a
-violation is untrusted even where it happens to parse, and then retries or
-resumes decoding from there. Engines that support constrained decoding may
-instead make ill-formed framing impossible to generate.
+not decoding stopped. Output after a violation is untrusted even where it
+happens to parse. To retry or resume decoding silently without appending
+an input, the harness discards everything after the last cleanly closed
+message and resumes from there. Where the harness reports the violation
+with an input message (such as a `harness` notice), it discards the
+partial burst back to the previous burst boundary (the preceding
+`<|wait|>` or input message), appends the notice, and resumes, so no
+input directly follows an output without `<|wait|>`. Engines that support
+constrained decoding may instead make ill-formed framing impossible to
+generate.
 
 ## 4. Trust
 
@@ -609,8 +618,9 @@ arrives as a `user` message.
 ### `user`
 
 The user's own message. Rank 3 (section 11), below the system prompt and
-`harness` messages, and delivered last at a boundary so the human has the
-last word before the model speaks.
+`harness` messages, and delivered last when several inputs arrive
+together after `<|wait|>` (or before the first burst) so the human has
+the last word before the model speaks.
 
 ```text
 <|in|> user <|hdr|> Summarize the attached report. <|/in|>
@@ -686,9 +696,9 @@ context instead of deriving it again. It persists like a reply (memory policy, s
 ### `tool_call`
 
 One call to one tool. A parallel batch is several consecutive `tool_call`
-messages in one burst, and since control returns to the harness at every
-message close (section 3), the first call can be executing while the model
-writes the next. The header carries the tool's `name` and the call's
+messages in one burst, and the harness can start executing the first call
+as soon as its `<|/out|>` closes while the model writes the next
+(section 3). The header carries the tool's `name` and the call's
 `counter`; the payload is the call's arguments as one JSON object, and an
 engine can constrain decoding against the tool's schema.
 
@@ -697,8 +707,6 @@ engine can constrain decoding against the tool's schema.
 
 <|out|> tool_call {"name":"get_weather","counter":4} <|hdr|> {"city":"Lisbon","day":"tomorrow"} <|/out|>
 
-<|in|> user <|hdr|> and I'd rather not be outside after 6pm <|/in|>
-
 <|out|> tool_call {"name":"get_calendar","counter":5} <|hdr|> {"day":"tomorrow"} <|/out|>
 <|wait|>
 
@@ -706,16 +714,17 @@ engine can constrain decoding against the tool's schema.
 
 <|in|> tool_result {"name":"get_calendar","counter":5} <|hdr|> [{"time":"15:00","title":"Dentist"}] <|/in|>
 
+<|in|> user <|hdr|> and I'd rather not be outside after 6pm <|/in|>
+
 <|out|> assistant <|hdr|> Tomorrow is sunny and 24C, and your only appointment is the dentist at 15:00. A walk along the river in the morning works, and you'd be back inside well before 6pm. <|/out|>
 <|wait|>
 ```
 
-The model set out to make two calls, so it does not wait after the first:
-control returns to the harness at the message close, the user's message
-that arrived meanwhile is spliced in there, and the model goes on with the
-calendar call it had planned. Only then, with nothing left to emit until
-the results come, does it wait, with both calls open. The two results
-arrive together, and the next burst answers.
+The model issues both calls in one burst and then emits `<|wait|>`, with
+both calls open. A user message that arrived during the burst is queued
+until `<|wait|>` and delivered after the ready `tool_result` messages
+(delivery order, section 11), and the next burst answers with all three
+inputs in context.
 
 ### Call counters
 
@@ -750,23 +759,23 @@ counter is not the expected value, or the tool could not be started, the
 harness reports it in a `harness` message that names the counter, and the
 call closes without a result.
 
-Delivery is incremental: a result that is ready
-mid-burst is spliced in at the next message close, and when the model is
-waiting the harness resumes it as soon as at least one result is ready,
-delivering whatever has accumulated as consecutive `tool_result` messages
-while the remaining calls stay open.
+Delivery is incremental across bursts: results that finish during a burst
+are queued until `<|wait|>`, and once the model waits the harness resumes
+it as soon as at least one result is ready, delivering whatever has
+accumulated as consecutive `tool_result` messages while the remaining
+calls stay open.
 
 ### Routing
 
 The harness dispatches an output on its header alone, without parsing the
 payload. Two cases are distinct. An **unknown** type is a harness error:
-nothing is dispatched, and the harness may report it in-band as a
-`harness` message at the next boundary ("output type 'quack' is not
-supported here") so the model can recover, or ignore the message. A
-**known but unconsumed** type, one the harness deliberately does not
-consume, a `verifiable_answer` outside of grading for instance, is inert:
-no error, no notice. In neither case is decoding interrupted; generation
-stops only at `<|wait|>` (section 3).
+nothing is dispatched, and the harness may queue an in-band `harness`
+message ("output type 'quack' is not supported here") for delivery after
+`<|wait|>` so the model can recover, or ignore the message. A **known
+but unconsumed** type, one the harness deliberately does not consume, a
+`verifiable_answer` outside of grading for instance, is inert: no error,
+no notice. In neither case is decoding interrupted; generation stops only
+at `<|wait|>` (section 3).
 
 ## 11. Trust ranks and delivery order
 
@@ -784,8 +793,9 @@ rank):
 
 ### Delivery order
 
-When several inputs are delivered at the same boundary, they appear in
-this order:
+When several inputs are delivered together after `<|wait|>` (or before
+the first burst), they appear in this category order, in first-in,
+first-out (FIFO) arrival order within each category:
 
 1. `harness`
 2. `tool_result`

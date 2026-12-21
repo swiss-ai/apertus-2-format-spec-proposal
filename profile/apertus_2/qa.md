@@ -21,11 +21,14 @@ See [what a profile defines](../../spec.md#6-what-a-profile-defines).
 
 ## Does the model have to wait for another user turn?
 
-No. Inputs can arrive between model messages within a generation burst.
-Queued messages enter at the next complete message boundary in first-in,
-first-out (FIFO) order. Only `<|wait|>` normally ends the burst; any delivered
-input can resume the model, including a tool result or harness notice.
-See [Bursts and Delivery Order](apertus_2.md#bursts-and-delivery-order).
+No. Although inputs enter only before the first burst and after `<|wait|>`
+(mid-burst insertion at `<|/out|>` boundaries is deferred to a later
+revision), any queued input can resume the model after `<|wait|>`,
+including a `result`, `host` notice, or `document`, without waiting for
+another `user` turn. When several inputs are ready together, the harness
+delivers them in category order (`host`, `result`, `document`, and `user`),
+with first-in, first-out (FIFO) arrival order within each category. See
+[Bursts and Delivery Order](apertus_2.md#bursts-and-delivery-order).
 
 ## Does the model see its earlier reasoning?
 
