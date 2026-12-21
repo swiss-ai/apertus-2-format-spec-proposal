@@ -809,7 +809,9 @@ The harness's own statement first, then answers to open calls, then pushed
 data, then the user's material, and the user's own words last, closest to
 the model's reply, so the human has the last word before the model speaks.
 A type beyond these (section 9) is delivered with the pushed data at
-position 3.
+position 3. Within-category FIFO ordering is a harness requirement and a
+training assumption; it is not covered by formatting libraries, since the
+sequence carries no arrival timestamps.
 
 ## 12. Memory policy
 

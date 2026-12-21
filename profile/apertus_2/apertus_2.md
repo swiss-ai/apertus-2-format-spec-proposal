@@ -703,7 +703,11 @@ first burst or after `<|wait|>` are delivered in four categories, matching the
 Within each category, inputs appear in **first-in, first-out (FIFO)** arrival
 order. In particular, queued `result` messages come before queued `user`
 messages, with FIFO order within `result` and FIFO order within `user`.
-Delivery order neither depends on nor changes [trust rank](#trust-ranks).
+Within-category FIFO ordering is a harness runtime requirement and a training
+assumption; it is not covered by the formatting library, because message
+sequences carry no arrival timestamps and parallel tool calls may finish out
+of call-counter order. Delivery order neither depends on nor changes
+[trust rank](#trust-ranks).
 
 - The harness queues inputs as they become available while a burst is running;
   it never inserts inputs between output messages or inside a message.
