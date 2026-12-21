@@ -10,6 +10,7 @@ The profile remains the source of requirements. See the
 
 - [What is the difference between the format and a profile?](#what-is-the-difference-between-the-format-and-a-profile)
 - [Does the model have to wait for another user turn?](#does-the-model-have-to-wait-for-another-user-turn)
+- [Why do inputs enter only after wait?](#why-do-inputs-enter-only-after-wait)
 - [Does the model see its earlier reasoning?](#does-the-model-see-its-earlier-reasoning)
 
 ## What is the difference between the format and a profile?
@@ -30,11 +31,24 @@ delivers them in category order (`host`, `result`, `document`, and `user`),
 with first-in, first-out (FIFO) arrival order within each category. See
 [Bursts and Delivery Order](apertus_2.md#bursts-and-delivery-order).
 
+## Why do inputs enter only after wait?
+
+Delivering queued inputs after `<|wait|>`, with tool results before user
+messages (and FIFO order within each category), is widely supported across
+standard serving engines, inference libraries, and agent harnesses. Current
+serving defaults and libraries do not insert inputs into a running
+generation, so requiring mid-burst input would mean training the model for a
+case that standard stacks do not support. Keeping `v1` simple lets supervised
+fine-tuning (SFT) and reinforcement learning (RL) focus on the standard
+post-`<|wait|>` case, while leaving mid-burst insertion open for a later
+revision. See
+[Bursts and Delivery Order](apertus_2.md#bursts-and-delivery-order).
+
 ## Does the model see its earlier reasoning?
 
 Yes. Apertus 2 keeps every think message in context, including those from
 earlier turns. The post-training team decided this on 2026-10-21: keeping
-each conversation as one sample simplifies supervised fine-tuning (SFT) and
-reinforcement learning (RL), and the model can reuse options it already
-explored. Deployments that need to reclaim context compact it instead. See
+each conversation as one sample simplifies SFT and RL, and the model can
+reuse options it already explored. Deployments that need to reclaim context
+compact it instead. See
 [Context and Memory Policy](apertus_2.md#context-and-memory-policy).

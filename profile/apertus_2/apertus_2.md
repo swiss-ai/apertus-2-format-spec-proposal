@@ -665,7 +665,11 @@ the harness, not claims in the payload or [delivery order](#queued-inputs-and-de
 
 **Inputs enter the sequence only before the first burst and after `<|wait|>`,
 never between output messages within a burst.** Mid-burst input insertion at
-`<|/out|>` boundaries is deferred to a later revision. The format defines the
+`<|/out|>` boundaries is deferred to a later revision: keeping `v1` aligned
+with widely supported post-`<|wait|>` delivery keeps the format simple and
+avoids training the model for a case that current serving defaults,
+libraries, and harnesses do not support (see the
+[Q&A](qa.md#why-do-inputs-enter-only-after-wait)). The format defines the
 full [generation mechanics](../../spec.md#3-generation); Apertus 2 training
 covers both turn-based interaction and multi-burst agentic workflows:
 

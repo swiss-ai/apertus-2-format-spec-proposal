@@ -283,7 +283,9 @@ model is decoding a burst, the harness may still inspect each completed
 output at `<|/out|>` and start executing a call immediately, queueing any
 incoming results, user messages, or `harness` notices until `<|wait|>`.
 Mid-burst input insertion at `<|/out|>` boundaries is deferred to a later
-revision.
+revision so `v1` stays simple and aligns with standard serving engines,
+libraries, and harnesses rather than training the model for a case that
+current serving defaults do not support.
 
 ### Waiting
 
